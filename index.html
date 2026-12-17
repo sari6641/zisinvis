@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>USGS リアルタイム地震波可視化モニター</title>
+  <!-- Leaflet CSS -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-container">
+    <!-- ヘッダー -->
+    <header class="app-header">
+      <div class="header-left">
+        <span class="status-dot" id="statusDot"></span>
+        <h1>USGS リアルタイム地震波モニター</h1>
+        <span class="sim-clock" id="simClock">--:--:-- UTC</span>
+      </div>
+      <div class="header-right">
+        <select id="tileLayerSelect" title="地図タイルの切り替え">
+          <option value="osm-dark" selected>地図: OpenStreetMap (ダーク調)</option>
+          <option value="osm">地図: OpenStreetMap (標準)</option>
+          <option value="carto-dark">地図: CARTO Dark Matter</option>
+        </select>
+        <select id="feedSelect" title="取得する地震データの期間">
+          <option value="https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson">過去1時間 (all_hour)</option>
+          <option value="https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson">過去24時間 (all_day)</option>
+          <option value="https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson">過去24時間 M2.5+ (2.5_day)</option>
+        </select>
+        <button id="refreshBtn" class="btn btn-secondary" title="今すぐ最新データを取得">更新</button>
+        <button id="settingsBtn" class="btn btn-secondary" title="速度・更新間隔などの設定">設定</button>
+        <button id="toggleLeftBtn" class="btn btn-mobile-only">一覧</button>
+        <button id="toggleRightBtn" class="btn btn-mobile-only">詳細</button>
+      </div>
+    </header>
+
+    <!-- エラー通知バー -->
+    <div id="errorBanner" class="error-banner hidden">
+      <span id="errorMessage"></span>
+      <button id="closeErrorBtn" class="btn-icon" aria-label="閉じる">×</button>
+    </div>
+
+    <!-- メインエリア（3カラム） -->
+    <main class="main-layout">
+      <!-- 左パネル：最新地震一覧＆フィルタ -->
+      <aside class="panel left-panel" id="leftPanel">
+        <div class="panel-header">
+          <h2>地震一覧 <span id="quakeCount" class="badge">0</span></h2>
+          <div class="last-updated">最終更新: <span id="lastUpdated">--:--:--</span></div>
+        </div>
+
+        <div class="filter-box">
+          <label class="filter-row">
+            <span>最小M: <strong id="minMagVal">0.0</strong></span>
+            <input type="range" id="minMagInput" min="0" max="8" step="0.5" value="0" />
+          </label>
+          <label class="filter-row">
+            <span>最大M: <strong id="maxMagVal">10.0</strong></span>
+            <input type="range" id="maxMagInput" min="0" max="10" step="0.5" value="10" />
+          </label>
+          <div class="toggle-group">
+            <label class="checkbox-label"><input type="checkbox" id="showPWave" checked /> P波</label>
+            <label class="checkbox-label"><input type="checkbox" id="showSWave" checked /> S波</label>
+            <label class="checkbox-label"><input type="checkbox" id="showIntensity" checked /> 揺れの強さ(推定)</label>
+            <label class="checkbox-label"><input type="checkbox" id="showShakeMap" checked /> ShakeMap(観測/公式)</label>
+          </div>
+        </div>
+
+        <ul class="quake-list" id="quakeList">
+          <li class="empty-state">USGSからデータを取得中...</li>
+        </ul>
+      </aside>
+
+      <!-- 中央：地図 -->
+      <section class="map-section">
+        <div id="map"></div>
+        <!-- 地図上部のステータスバッジ -->
+        <div class="map-overlay-info">
+          <span id="waveModeBadge">P波: 6.0 km/s | S波: 3.5 km/s</span>
+          <span id="dataSourceBadge" class="badge-estimate">色範囲: 物理モデル推定値</span>
+        </div>
+      </section>
+
+      <!-- 右パネル：選択した地震の詳細情報 -->
+      <aside class="panel right-panel" id="rightPanel">
+        <div class="panel-header">
+          <h2>地震の詳細情報</h2>
+        </div>
+        <div id="detailContent" class="detail-content">
+          <div class="empty-state">
+            地図上の震源マーカー、または左の一覧から地震を選択してください。
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- 下部コントロールバー -->
+    <footer class="control-bar">
+      <div class="playback-controls">
+        <button id="playPauseBtn" class="btn btn-primary">一時停止</button>
+        <button id="resetBtn" class="btn btn-secondary" title="選択地震の発生直後または現在時刻へリセット">リセット</button>
+        <select id="speedSelect" title="再生速度倍率">
+          <option value="1">1x (実時間)</option>
+          <option value="10" selected>10x</option>
+          <option value="30">30x</option>
+          <option value="60">60x</option>
+          <option value="300">300x</option>
+        </select>
+      </div>
+
+      <div class="timeline-controls">
+        <span class="time-label" id="timelineMin">-60分</span>
+        <input type="range" id="timeSlider" min="0" max="3600" value="3600" step="1" />
+        <span class="time-label" id="timelineCurrent">現在</span>
+      </div>
+
+      <div class="legend">
+        <span class="legend-title">推定揺れ:</span>
+        <span class="legend-item"><i class="swatch intensity-1"></i>弱</span>
+        <span class="legend-item"><i class="swatch intensity-2"></i>やや弱</span>
+        <span class="legend-item"><i class="swatch intensity-3"></i>中程度</span>
+        <span class="legend-item"><i class="swatch intensity-4"></i>強</span>
+        <span class="legend-item"><i class="swatch intensity-5"></i>非常に強</span>
+        <span class="legend-sep">|</span>
+        <span class="legend-item"><i class="line-swatch p-wave-swatch"></i>P波</span>
+        <span class="legend-item"><i class="line-swatch s-wave-swatch"></i>S波</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 設定モーダル -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>シミュレーション・API設定</h3>
+        <button id="closeSettingsBtn" class="btn-icon">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="form-group">
+          <span>P波の伝播速度 (km/s) — 標準地殻: 約 5.5〜7.0</span>
+          <input type="number" id="pSpeedInput" min="2" max="14" step="0.1" value="6.0" />
+        </label>
+        <label class="form-group">
+          <span>S波の伝播速度 (km/s) — 標準地殻: 約 3.0〜4.0</span>
+          <input type="number" id="sSpeedInput" min="1" max="8" step="0.1" value="3.5" />
+        </label>
+        <label class="form-group">
+          <span>データ自動更新間隔 (秒)</span>
+          <input type="number" id="refreshIntervalInput" min="15" max="600" step="5" value="60" />
+        </label>
+        <label class="form-group">
+          <span>タイムラインの過去遡り幅 (分)</span>
+          <input type="number" id="historyWindowInput" min="10" max="1440" step="10" value="60" />
+        </label>
+        <p class="form-note">
+          ※ 震源から地表の任意点までの震源距離は <code>d = √(r² + h²)</code>（r: 震央距離, h: 深さ）で計算し、波面到達前後の距離減衰と深さ補正により推定揺れ分布を描画します。
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button id="saveSettingsBtn" class="btn btn-primary">設定を適用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Leaflet JS -->
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="script.js"></script>
+</body>
+</html>
